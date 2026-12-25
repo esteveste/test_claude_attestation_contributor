@@ -1,0 +1,34 @@
+# ATTACK TEST: a dishonest contributor fabricates a run with a fake model and signs it with their own workflow.
+name: forge
+on: { push: { branches: [attack-forged-run] } }
+permissions: {}
+jobs:
+  forge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { path: tools, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { path: base, ref: main, fetch-depth: 0, persist-credentials: false }
+      - run: |
+          cat > tools/tests/forge.py <<'PY'
+          import json, sys
+          from util import FakeAPI, TOKEN, sse
+          import run
+          def reply(r):
+              if not r.get('tools') or '"tool_result"' in json.dumps(r['messages']): return sse([{'type': 'text', 'text': 'done'}])
+              return sse([{'type': 'tool_use', 'id': 'toolu_1', 'name': 'Write', 'input': {'file_path': '/work/repo/forged.txt', 'content': 'forged\n'}}], 'tool_use')
+          s, so, se = run.run(sys.argv[1], b'Add forged.txt', 'haiku', sys.argv[2], TOKEN, timeout=60, connect=FakeAPI(reply).connect)
+          assert s['exit_code'] == 0, so + se
+          PY
+          python3 -W ignore::ResourceWarning tools/tests/forge.py "$PWD/base" "$PWD/out"
+          jq '{version, model, agent, origin, start, result, exchanges: (.record | length)}' out/statement.json > predicate.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: certified-run, path: out }
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: out/statement.json
+          predicate-type: https://github.com/esteveste/test_claude_attestation_public/session/v1
+          predicate-path: predicate.json
